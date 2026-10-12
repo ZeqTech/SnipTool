@@ -26,3 +26,24 @@ build/
 .DS_Store
 .idea/
 .vscode/
+
+# --- C# / .NET (built with build.cmd) ---
+# SnipTool.exe is a build output: run build.cmd to produce it
+*.exe
+*.dll
+*.pdb
+*.obj
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# --- Windows ---
+Thumbs.db
+desktop.ini
+*.lnk
+
+# --- Logs and scratch ---
+*.log
+*.tmp
