@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // SnipTool - rebuild of the Windows Snipping Tool, derived from REA analysis of
 // C:\Windows\System32\SnippingTool.exe (10.0.19041.4597).
 // Observed in the original (strings/imports): modes FreeForm/Rectangle/Window/FullScreen,

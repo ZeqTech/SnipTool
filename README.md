@@ -8,6 +8,7 @@ A screenshot tool for Windows. Capture a region, a window or the whole screen, m
 
 [![Build](https://github.com/zeqtech/SnipTool/actions/workflows/build.yml/badge.svg)](https://github.com/zeqtech/SnipTool/actions/workflows/build.yml)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4)
+![License](https://img.shields.io/badge/license-MIT-green)
 
 [Download the latest SnipTool.exe](../../releases/latest)
 
@@ -106,6 +107,10 @@ The workflow builds the exe, writes `1.0.0` into its file properties, and attach
 - The Windows color picker, Save dialog and folder browser stay light in dark mode.
 - It only runs on Windows.
 
+## Contributing
+
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is laid out and how to build it, and the [Code of Conduct](CODE_OF_CONDUCT.md) applies to everyone. For security problems, see [SECURITY.md](SECURITY.md).
+
 ## License
 
-No license has been chosen yet. Add a `LICENSE` file before accepting contributions or redistributing.
+[MIT](LICENSE) © SnipTool contributors.
