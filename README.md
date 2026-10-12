@@ -26,7 +26,7 @@ SnipTool is a rebuild of the Windows Snipping Tool, written as a single C# file.
 
 There are four capture modes: rectangle, free-form, window and full-screen. Window mode captures only the window you click, even when other windows cover part of it. A delay timer (none, 1, 2, 3, 5 or 10 seconds) gives you time to open a menu or tooltip before the capture.
 
-The editor has a pen, a highlighter, arrows, rectangles, blur, text and an eraser. Arrows and rectangles use the pen color. Hold Shift while dragging to snap an arrow to 45 degree steps or to draw a square. Blur is a mosaic over the area you drag, which hides text more reliably than a soft blur, and it covers anything drawn underneath it. The eraser removes a whole arrow, rectangle, stroke or text box with one click (a rectangle only by its outline). Text can use any font, size and color, with bold and italic. You can undo, and zoom in, out, or fit the snip to the window. Snips save as PNG, GIF, JPG or a self-contained HTML file. Every snip is also copied to the clipboard unless you turn that off.
+The editor has a pen, a highlighter, arrows, rectangles, blur, text and an eraser. Arrows and rectangles use the pen color. Hold Shift while dragging to snap an arrow to 45 degree steps or to draw a square. Blur is a mosaic over the area you drag, which hides text more reliably than a soft blur, and it covers anything drawn underneath it. The eraser removes a whole arrow, rectangle, stroke or text box with one click (a rectangle only by its outline). Text can use any font, size and color, with bold and italic. The Crop tool trims the snip to the area you drag, and you can crop again inside it. Undo and redo cover everything, crops included, so undoing a crop brings back the whole image. You can also zoom in, out, or fit the snip to the window. Snips save as PNG, GIF, JPG or a self-contained HTML file. Every snip is also copied to the clipboard unless you turn that off.
 
 With "Keep snipping" on, you can take several snips in a row until you press Esc. After a snip the app can open the editor, open it minimized, copy only, or save straight to a folder. It follows the Windows light or dark setting, or you can pick one yourself.
 
@@ -58,6 +58,8 @@ To start with Windows, switch on "Start SnipTool when I sign in to Windows" in S
 | Editor | `Ctrl+S` | Save as |
 | Editor | `Ctrl+C` | Copy the snip |
 | Editor | `Ctrl+Z` | Undo |
+| Editor | `Ctrl+Y` or `Ctrl+Shift+Z` | Redo |
+| Editor, while cropping | `Esc` | Cancel the crop |
 
 ## Settings
 

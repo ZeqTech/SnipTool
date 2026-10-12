@@ -696,6 +696,9 @@ class Stepper : Control
 
 class Stroke { public List<PointF> Pts = new List<PointF>(); public Color C; public float W; public bool Hi; }
 
+// A crop step in the history. Before is Rectangle.Empty when the whole image was showing.
+class CropOp { public Rectangle Before, After; }
+
 // An arrow, a rectangle outline, or a blur box, defined by two corner points (image coordinates).
 class Shape
 {
@@ -849,6 +852,12 @@ class EditorForm : Form
     Stroke curStroke; TextAnn sel, editing; TextAnn def = new TextAnn();
     int drag; PointF dragStart; RectangleF dragOrig;
     bool fit = true, loading, relaying, saved; float zoom = 1f;
+    // Cropping only changes the part of the image that is shown and saved. Annotations keep their original
+    // image coordinates, so undoing a crop brings back everything exactly as it was.
+    Rectangle crop = Rectangle.Empty;
+    readonly List<object> redo = new List<object>();
+    bool cropping; PointF cropA, cropB;
+    RoundButton bCrop;
     Bitmap measureBmp = new Bitmap(1, 1);
 
     public EditorForm(Bitmap b)
@@ -872,12 +881,15 @@ class EditorForm : Form
         bBlur = new RoundButton("Blur"); bBlur.Click += delegate { SetTool("blur"); }; add(bBlur);
         bText = new RoundButton("Text"); bText.Click += delegate { SetTool("text"); }; add(bText);
         bEr = new RoundButton("Eraser"); bEr.Click += delegate { SetTool("er"); }; add(bEr);
+        bCrop = new RoundButton("Crop"); bCrop.Click += delegate { SetTool("crop"); }; add(bCrop);
+        toolBtns["crop"] = bCrop;
         toolBtns["pen"] = bPen; toolBtns["hi"] = bHi; toolBtns["arrow"] = bArrow; toolBtns["rect"] = bRect;
         toolBtns["blur"] = bBlur; toolBtns["text"] = bText; toolBtns["er"] = bEr;
         RoundButton bCol = new RoundButton("Pen color"); bCol.Click += delegate {
             using (ColorDialog cd = new ColorDialog()) { cd.Color = penColor; if (cd.ShowDialog() == DialogResult.OK) { penColor = cd.Color; Settings.PenArgb = penColor.ToArgb(); Settings.Save(); } }
         }; add(bCol);
         RoundButton bUndo = new RoundButton("Undo"); bUndo.Click += delegate { Undo(); }; add(bUndo);
+        RoundButton bRedo = new RoundButton("Redo"); bRedo.Click += delegate { Redo(); }; add(bRedo);
         add(new Label { Width = 6, Height = 1 });
         FlowLayoutPanel zg = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Margin = new Padding(0), Padding = new Padding(0), BackColor = Theme.Card };
         Action<Control> addz = delegate(Control c) { c.Margin = new Padding(0, 0, 8, 6); zg.Controls.Add(c); };
@@ -937,12 +949,15 @@ class EditorForm : Form
     void OnKey(object s, KeyEventArgs e)
     {
         bool typing = editing != null || ActiveControl is DropDown || ActiveControl is Stepper || ActiveControl is TextBox;
+        if (e.KeyCode == Keys.Escape && cropping) { cropping = false; cv.Invalidate(); return; }
         if (e.KeyCode == Keys.Escape && editing == null && sel != null) { Select(null); return; }
         if (typing) return;
         if (e.Control && e.KeyCode == Keys.S) SaveAs();
         else if (e.Control && e.KeyCode == Keys.C && !e.Shift) CopyToClipboard();
         else if (e.Control && e.KeyCode == Keys.N) Program.StartCapture(this);
+        else if (e.Control && e.Shift && e.KeyCode == Keys.Z) Redo();
         else if (e.Control && e.KeyCode == Keys.Z) Undo();
+        else if (e.Control && e.KeyCode == Keys.Y) Redo();
         else if (e.KeyCode == Keys.Delete && sel != null) DeleteSelected();
     }
 
@@ -956,6 +971,29 @@ class EditorForm : Form
         }
     }
 
+    // ---- the visible part of the image (all of it unless cropped) ----
+    Rectangle View { get { return crop.IsEmpty ? new Rectangle(0, 0, img.Width, img.Height) : crop; } }
+    // Mouse position in the original image's coordinates, which is what annotations use.
+    PointF ToBase(Point p) { PointF q = cv.ToImg(p); return new PointF(q.X + View.X, q.Y + View.Y); }
+    PointF ClampToView(PointF p) { Rectangle v = View; return new PointF(Math.Max(v.Left, Math.Min(v.Right, p.X)), Math.Max(v.Top, Math.Min(v.Bottom, p.Y))); }
+
+    void SetView(Rectangle r)
+    {
+        CommitEdit();
+        Rectangle full = new Rectangle(0, 0, img.Width, img.Height);
+        crop = (r.IsEmpty || r == full) ? Rectangle.Empty : r;
+        if (cv.Img != null && cv.Img != img) cv.Img.Dispose();
+        cv.Img = crop.IsEmpty ? img : img.Clone(crop, PixelFormat.Format32bppArgb);
+        Relayout(); cv.Invalidate();
+    }
+    void ApplyCrop(RectangleF f)
+    {
+        Rectangle v = View, r = Rectangle.Intersect(Rectangle.Round(f), v);
+        if (r.Width < 8 || r.Height < 8 || r == v) { cv.Invalidate(); return; }   // too small, or nothing changes
+        AddItem(new CropOp { Before = crop, After = r });
+        SetView(r);
+    }
+
     // ---- layout / zoom ----
     void Relayout()
     {
@@ -967,13 +1005,13 @@ class EditorForm : Form
             if (av.Width < 10 || av.Height < 10) return;
             if (fit) {
                 host.AutoScroll = false;
-                float sc = Math.Min(1f, Math.Min((av.Width - 2f * pad) / img.Width, (av.Height - 2f * pad) / img.Height));
+                float sc = Math.Min(1f, Math.Min((av.Width - 2f * pad) / View.Width, (av.Height - 2f * pad) / View.Height));
                 cv.Scale = Math.Max(0.05f, sc);
                 cv.Location = Point.Empty; cv.Size = host.ClientSize;
             } else {
                 host.AutoScroll = true;
                 cv.Scale = zoom;
-                cv.Size = new Size(Math.Max(host.ClientSize.Width, (int)(img.Width * zoom + 2 * pad)), Math.Max(host.ClientSize.Height, (int)(img.Height * zoom + 2 * pad)));
+                cv.Size = new Size(Math.Max(host.ClientSize.Width, (int)(View.Width * zoom + 2 * pad)), Math.Max(host.ClientSize.Height, (int)(View.Height * zoom + 2 * pad)));
             }
             lblZoom.Text = (int)Math.Round(cv.Scale * 100) + "%";
             if (editing != null) PositionEditor();
@@ -1025,15 +1063,30 @@ class EditorForm : Form
     {
         if (sel == null) return;
         editing = null; tb.Visible = false;
-        items.Remove(sel); sel = null; UpdateProps(); cv.Invalidate();
+        items.Remove(sel); redo.Clear(); sel = null; UpdateProps(); cv.Invalidate();
     }
+    // Every new action starts a new branch of history, so what could have been redone is dropped.
+    void AddItem(object o) { items.Add(o); redo.Clear(); }
     void Undo()
     {
         CommitEdit();
         if (items.Count == 0) return;
         object last = items[items.Count - 1]; items.RemoveAt(items.Count - 1);
+        redo.Add(last);
         if (last == sel) { sel = null; UpdateProps(); }
-        cv.Invalidate();
+        CropOp c = last as CropOp;
+        if (c != null) SetView(c.Before);
+        saved = false; cv.Invalidate();
+    }
+    void Redo()
+    {
+        CommitEdit();
+        if (redo.Count == 0) return;
+        object o = redo[redo.Count - 1]; redo.RemoveAt(redo.Count - 1);
+        items.Add(o);
+        CropOp c = o as CropOp;
+        if (c != null) SetView(c.After);
+        saved = false; cv.Invalidate();
     }
 
     // ---- text editing ----
@@ -1055,7 +1108,7 @@ class EditorForm : Form
     void PositionEditor()
     {
         if (editing == null) return;
-        Point v = cv.ToView(editing.R.Location);
+        Point v = cv.ToView(new PointF(editing.R.X - View.X, editing.R.Y - View.Y));
         tb.Bounds = new Rectangle(v.X, v.Y, Math.Max(20, (int)(editing.R.Width * cv.Scale)), Math.Max(20, (int)(editing.R.Height * cv.Scale)));
         Font old = tbFont; tbFont = editing.MakeFont(cv.Scale); tb.Font = tbFont; if (old != null) old.Dispose();
         tb.ForeColor = editing.C;
@@ -1094,27 +1147,29 @@ class EditorForm : Form
     {
         if (e.Button != MouseButtons.Left) return;
         CommitEdit(); cv.Focus();
-        PointF p = cv.ToImg(e.Location);
+        PointF p = ToBase(e.Location);
         saved = false;
+        if (tool == "crop") { cropping = true; cropA = cropB = ClampToView(p); cv.Invalidate(); return; }
         if (tool == "text") {
             if (sel != null && HandleHit(sel, p)) { drag = 2; dragStart = p; dragOrig = sel.R; return; }
             TextAnn hit = HitText(p);
             if (hit != null) { Select(hit); drag = 1; dragStart = p; dragOrig = hit.R; return; }
             TextAnn t = new TextAnn { R = new RectangleF(p.X, p.Y, 0, 0), FontName = def.FontName, Size = def.Size, Bold = def.Bold, Italic = def.Italic, C = def.C };
-            items.Add(t); Select(t); drag = 3; dragStart = p; return;
+            AddItem(t); Select(t); drag = 3; dragStart = p; return;
         }
         if (tool == "er") { EraseAt(p); return; }
         if (tool == "arrow" || tool == "rect" || tool == "blur") {
             curShape = new Shape { Kind = tool, A = p, B = p, C = penColor };
-            items.Add(curShape); cv.Invalidate(); return;
+            AddItem(curShape); cv.Invalidate(); return;
         }
         curStroke = new Stroke { C = tool == "hi" ? Color.FromArgb(110, Color.Yellow) : penColor, W = tool == "hi" ? 16 : 3, Hi = tool == "hi" };
-        curStroke.Pts.Add(p); items.Add(curStroke); cv.Invalidate();
+        curStroke.Pts.Add(p); AddItem(curStroke); cv.Invalidate();
     }
     void CvMove(object s, MouseEventArgs e)
     {
-        PointF p = cv.ToImg(e.Location);
+        PointF p = ToBase(e.Location);
         if (e.Button == MouseButtons.Left) {
+            if (cropping) { cropB = ClampToView(p); cv.Invalidate(); return; }
             float dx = p.X - dragStart.X, dy = p.Y - dragStart.Y;
             if (drag == 1 && sel != null) sel.R = new RectangleF(dragOrig.X + dx, dragOrig.Y + dy, dragOrig.Width, dragOrig.Height);
             else if (drag == 2 && sel != null) { sel.R = new RectangleF(dragOrig.X, dragOrig.Y, Math.Max(30f, dragOrig.Width + dx), Math.Max(20f, dragOrig.Height + dy)); GrowToFit(sel); }
@@ -1131,6 +1186,11 @@ class EditorForm : Form
     }
     void CvUp(object s, MouseEventArgs e)
     {
+        if (cropping) {
+            cropping = false;
+            ApplyCrop(RectangleF.FromLTRB(Math.Min(cropA.X, cropB.X), Math.Min(cropA.Y, cropB.Y), Math.Max(cropA.X, cropB.X), Math.Max(cropA.Y, cropB.Y)));
+            return;
+        }
         if (drag == 3 && sel != null) {
             RectangleF r = sel.R;
             if (r.Width < 30 || r.Height < 20) r = new RectangleF(r.X, r.Y, Math.Max(r.Width, 240f), Math.Max(r.Height, 70f));
@@ -1154,7 +1214,7 @@ class EditorForm : Form
     void CvDouble(object s, EventArgs e)
     {
         if (tool != "text") return;
-        TextAnn hit = HitText(cv.ToImg(cv.PointToClient(Cursor.Position)));
+        TextAnn hit = HitText(ToBase(cv.PointToClient(Cursor.Position)));
         if (hit != null) BeginEdit(hit);
     }
     void EraseAt(PointF p)
@@ -1165,12 +1225,32 @@ class EditorForm : Form
             if (st != null) { foreach (PointF q in st.Pts) if (Math.Abs(q.X - p.X) < m && Math.Abs(q.Y - p.Y) < m) { hit = true; break; } }
             else if (t != null) hit = t.R.Contains(p);
             else if (sp != null) hit = sp.Hit(p, m);
-            if (hit) { if (t != null && t == sel) { sel = null; UpdateProps(); } items.RemoveAt(i); cv.Invalidate(); return; }
+            if (hit) { if (t != null && t == sel) { sel = null; UpdateProps(); } items.RemoveAt(i); redo.Clear(); cv.Invalidate(); return; }
         }
     }
 
     // ---- drawing / output ----
     void DrawAll(Graphics g)
+    {
+        GraphicsState gs = g.Save();
+        g.TranslateTransform(-View.X, -View.Y);       // annotations are in original-image coordinates
+        DrawAllBase(g); DrawCropOverlay(g);
+        g.Restore(gs);
+    }
+    void DrawCropOverlay(Graphics g)
+    {
+        if (!cropping) return;
+        RectangleF c = RectangleF.FromLTRB(Math.Min(cropA.X, cropB.X), Math.Min(cropA.Y, cropB.Y), Math.Max(cropA.X, cropB.X), Math.Max(cropA.Y, cropB.Y));
+        RectangleF v = View;
+        using (SolidBrush dim = new SolidBrush(Color.FromArgb(150, 0, 0, 0))) {   // darken everything outside the selection
+            g.FillRectangle(dim, v.X, v.Y, v.Width, c.Top - v.Y);
+            g.FillRectangle(dim, v.X, c.Bottom, v.Width, v.Bottom - c.Bottom);
+            g.FillRectangle(dim, v.X, c.Top, c.Left - v.X, c.Height);
+            g.FillRectangle(dim, c.Right, c.Top, v.Right - c.Right, c.Height);
+        }
+        using (Pen p = new Pen(Color.White, 1.5f / cv.Scale)) { p.DashStyle = DashStyle.Dash; g.DrawRectangle(p, c.X, c.Y, c.Width, c.Height); }
+    }
+    void DrawAllBase(Graphics g)
     {
         DrawItems(g, items, editing, img);
         if (sel != null) {
@@ -1187,6 +1267,7 @@ class EditorForm : Form
     {
         g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         foreach (object o in list) {
+            if (o is CropOp) continue;     // a crop changes the view, it is not drawn
             Stroke st = o as Stroke;
             if (st != null) {
                 using (Pen p = new Pen(st.C, st.W)) {
@@ -1209,7 +1290,10 @@ class EditorForm : Form
         CommitEdit();
         Bitmap o = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppArgb);
         using (Graphics g = Graphics.FromImage(o)) { g.DrawImage(img, 0, 0, img.Width, img.Height); DrawItems(g, items, null, img); }
-        return o;
+        if (crop.IsEmpty) return o;
+        Bitmap cropped = o.Clone(crop, PixelFormat.Format32bppArgb);
+        o.Dispose();
+        return cropped;
     }
     public void CopyToClipboard() { using (Bitmap b = Render()) Clipboard.SetImage(b); }
     bool SaveAs()
