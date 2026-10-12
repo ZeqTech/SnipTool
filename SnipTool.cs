@@ -191,6 +191,12 @@ static class Settings
     public static int PosMode = 0;     // 0 center, 1 where snipped, 2 remember last position
     public static int AutoFormat = 0;  // 0 png, 1 jpg
     public static int ThemeMode = 0;   // 0 follow Windows, 1 light, 2 dark
+    // Hotkey presets. Modifiers: Alt 0x1, Ctrl 0x2, Shift 0x4. Keys: S 0x53, X 0x58, Print Screen 0x2C.
+    public static readonly string[] HotkeyNames = { "Ctrl+Shift+S", "Print Screen", "Ctrl+Print Screen", "Ctrl+Alt+S", "Ctrl+Shift+X" };
+    public static readonly uint[] HotkeyMods = { 0x2 | 0x4, 0, 0x2, 0x2 | 0x1, 0x2 | 0x4 };
+    public static readonly uint[] HotkeyKeys = { 0x53, 0x2C, 0x2C, 0x53, 0x58 };
+    public static int HotkeyIndex = 0;
+    public static string HotkeyName { get { return HotkeyNames[Math.Max(0, Math.Min(HotkeyNames.Length - 1, HotkeyIndex))]; } }
     public static bool RunInTray = true; // closing the main window hides it to the tray instead of quitting
     public static int ThemeOverride = -1; // set by --theme=light|dark|system for this run only (not saved)
     public static int EditorX = 0, EditorY = 0;
@@ -211,6 +217,7 @@ static class Settings
                 AutoFormat = GetInt(k, "AutoFormat", AutoFormat);
                 ThemeMode = GetInt(k, "ThemeMode", ThemeMode);
                 RunInTray = GetInt(k, "RunInTray", 1) != 0;
+                HotkeyIndex = GetInt(k, "HotkeyIndex", HotkeyIndex);
                 KeepSnipping = GetInt(k, "KeepSnipping", 0) != 0;
                 ShowToast = GetInt(k, "ShowToast", 1) != 0;
                 HasPos = GetInt(k, "HasPos", 0) != 0;
@@ -233,6 +240,7 @@ static class Settings
                 k.SetValue("AutoFormat", AutoFormat);
                 k.SetValue("ThemeMode", ThemeMode);
                 k.SetValue("RunInTray", RunInTray ? 1 : 0);
+                k.SetValue("HotkeyIndex", HotkeyIndex);
                 k.SetValue("KeepSnipping", KeepSnipping ? 1 : 0);
                 k.SetValue("ShowToast", ShowToast ? 1 : 0);
                 k.SetValue("HasPos", HasPos ? 1 : 0);
@@ -1329,7 +1337,7 @@ class Toast : Form
     public Toast(string msg)
     {
         FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; ShowInTaskbar = false; TopMost = true;
-        BackColor = Theme.ToastBg; Size = new Size(300, 46);
+        BackColor = Theme.ToastBg; Size = new Size(Math.Min(620, Math.Max(300, TextRenderer.MeasureText(msg, Theme.Body).Width + 48)), 46);
         Rectangle wa = Screen.PrimaryScreen.WorkingArea;
         Location = new Point(wa.Right - Width - 20, wa.Bottom - Height - 20);
         Region = new Region(Theme.Round(new Rectangle(0, 0, Width, Height), 14));
@@ -1348,9 +1356,10 @@ class SettingsForm : Form
     {
         Text = "Settings"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
         AppIcon.Apply(this);
-        StartPosition = FormStartPosition.CenterParent; ClientSize = new Size(580, 716); BackColor = Theme.Bg; Font = Theme.Body;
+        AutoScroll = true;      // scrolls when the screen is shorter than the window
+        StartPosition = FormStartPosition.CenterParent; ClientSize = new Size(580, 792); BackColor = Theme.Bg; Font = Theme.Body;
         Controls.Add(new Label { Text = "Settings", Font = Theme.Title, ForeColor = Theme.Text, Left = 24, Top = 14, Width = 300, Height = 36 });
-        Panel card = new Panel { Left = 24, Top = 62, Width = 532, Height = 586, BackColor = Theme.Card };
+        Panel card = new Panel { Left = 24, Top = 62, Width = 532, Height = 662, BackColor = Theme.Card };
         card.Region = new Region(Theme.Round(new Rectangle(0, 0, card.Width, card.Height), 16));
         Section(card, "After a snip", 14);
         Seg(card, 38, new string[] { "Open editor", "Editor minimized", "Copy only", "Auto-save" }, Settings.AfterMode, delegate(int i) { Settings.AfterMode = i; Settings.Save(); });
@@ -1381,10 +1390,22 @@ class SettingsForm : Form
         };
         Section(card, "Appearance", 510);
         Seg(card, 534, new string[] { "Follow system", "Light", "Dark" }, Settings.ThemeMode, delegate(int i) { Settings.ThemeMode = i; Settings.Save(); Theme.Refresh(); });
-        card.Controls.AddRange(new Control[] { folderLbl, browse, keep, toast, copy, tray, startup });
-        RoundButton done = new RoundButton("Done") { Primary = true, Left = 436, Top = 664, Width = 120, Height = 40 };
+        Section(card, "Hotkey", 586);
+        DropDown hk = new DropDown { Items = Settings.HotkeyNames, Prefix = "Start a snip with: ", Left = 20, Top = 610, Width = 310, Height = 38 };
+        hk.SelectedIndex = Settings.HotkeyIndex;
+        hk.Changed += delegate {
+            int want = hk.SelectedIndex;
+            if (Program.ApplyHotkey(want)) return;
+            hk.SelectedIndex = Settings.HotkeyIndex;      // put the dropdown back on what is actually in use
+            MessageBox.Show(this, Settings.HotkeyNames[want] + " is already used by another program, so SnipTool keeps using " + Settings.HotkeyName + ".", "Snipping Tool");
+        };
+        card.Controls.AddRange(new Control[] { folderLbl, browse, keep, toast, copy, tray, startup, hk });
+        RoundButton done = new RoundButton("Done") { Primary = true, Left = 436, Top = 740, Width = 120, Height = 40 };
         done.Click += delegate { Close(); };
         Controls.Add(card); Controls.Add(done);
+        int maxHeight = Screen.FromPoint(Cursor.Position).WorkingArea.Height - 90;
+        AutoScrollMinSize = new Size(0, 792);
+        if (ClientSize.Height > maxHeight) ClientSize = new Size(580, Math.Max(400, maxHeight));
     }
     static void Section(Control p, string text, int top)
     {
@@ -1417,7 +1438,7 @@ class MainForm : Form
         BackColor = Theme.Bg; Font = Theme.Body;
         AppIcon.Apply(this);
         Label title = new Label { Text = "Snipping Tool", Font = Theme.Title, ForeColor = Theme.Text, Left = 24, Top = 18, Width = 400, Height = 36, BackColor = Theme.Bg };
-        Label sub = new Label { Text = "Capture anything on your screen. Hotkey: Ctrl+Shift+S", Font = Theme.Small, ForeColor = Theme.Muted, Left = 26, Top = 54, Width = 500, Height = 20, BackColor = Theme.Bg };
+        Label sub = new Label { Text = "Capture anything on your screen. Hotkey: " + Settings.HotkeyName, Font = Theme.Small, ForeColor = Theme.Muted, Left = 26, Top = 54, Width = 500, Height = 20, BackColor = Theme.Bg };
         Panel card = new Panel { Left = 24, Top = 90, Width = 512, Height = 216, BackColor = Theme.Card };
         card.Region = new Region(Theme.Round(new Rectangle(0, 0, card.Width, card.Height), 16));
         string[] names = { "Free-form", "Rectangle", "Window", "Full-screen" };
@@ -1438,11 +1459,12 @@ class MainForm : Form
         RoundButton setBtn = new RoundButton("Settings") { Left = 328, Top = 148, Width = 164, Height = 46 };
         setBtn.Click += delegate { using (SettingsForm sf = new SettingsForm()) sf.ShowDialog(this); ac.Checked = Settings.AutoCopy; ac.Invalidate(); };
         card.Controls.AddRange(new Control[] { nw, delayDd, ac, ps, setBtn });
+        hotkeyLabel = sub;
         Controls.AddRange(new Control[] { title, sub, card });
         InitTray();
     }
 
-    NotifyIcon tray; ContextMenuStrip trayMenu; ToolStripMenuItem startupItem;
+    NotifyIcon tray; ContextMenuStrip trayMenu; ToolStripMenuItem startupItem, snipItem; Label hotkeyLabel;
     bool reallyExit, hintShown, startHidden;
     public NotifyIcon TrayIcon { get { return tray; } }
 
@@ -1461,7 +1483,8 @@ class MainForm : Form
     void InitTray()
     {
         trayMenu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true };
-        ToolStripMenuItem snip = new ToolStripMenuItem("New snip") { ShortcutKeyDisplayString = "Ctrl+Shift+S" };
+        ToolStripMenuItem snip = new ToolStripMenuItem("New snip") { ShortcutKeyDisplayString = Settings.HotkeyName };
+        snipItem = snip;
         snip.Font = new Font(Theme.Body, FontStyle.Bold);
         snip.Click += delegate { Program.StartCapture(this); };
         ToolStripMenuItem open = new ToolStripMenuItem("Open SnipTool");
@@ -1480,7 +1503,7 @@ class MainForm : Form
             trayMenu.Renderer = new ToolStripProfessionalRenderer(new MenuColors()) { RoundedEdges = false };
             foreach (ToolStripItem i in trayMenu.Items) { i.ForeColor = Theme.Text; i.BackColor = Theme.Card; }
         };
-        tray = new NotifyIcon { Icon = AppIcon.Tray() ?? SystemIcons.Application, Text = "SnipTool (Ctrl+Shift+S)", ContextMenuStrip = trayMenu, Visible = true };
+        tray = new NotifyIcon { Icon = AppIcon.Tray() ?? SystemIcons.Application, Text = "SnipTool (" + Settings.HotkeyName + ")", ContextMenuStrip = trayMenu, Visible = true };
         tray.DoubleClick += delegate { ShowMain(); };
     }
 
@@ -1500,7 +1523,7 @@ class MainForm : Form
     {
         if (e.CloseReason == CloseReason.UserClosing && Settings.RunInTray && !reallyExit && tray != null) {
             e.Cancel = true; Hide();
-            if (!hintShown && Settings.ShowToast) { hintShown = true; new Toast("SnipTool is in the tray (Ctrl+Shift+S)").Show(); }
+            if (!hintShown && Settings.ShowToast) { hintShown = true; new Toast("SnipTool is in the tray (" + Settings.HotkeyName + ")").Show(); }
             return;
         }
         base.OnFormClosing(e);
@@ -1519,7 +1542,22 @@ class MainForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        Native.RegisterHotKey(Handle, HotkeyId, 0x2 | 0x4, 0x53); // Ctrl+Shift+S
+        if (!RegisterHotkey())      // another program already uses it: say so, since the app would otherwise look broken
+            BeginInvoke(new Action(delegate { new Toast("The hotkey " + Settings.HotkeyName + " is taken by another program. Choose another in Settings.").Show(); }));
+    }
+
+    /// <summary>(Re)registers the chosen hotkey. Returns false if another program owns it.</summary>
+    public bool RegisterHotkey()
+    {
+        if (!IsHandleCreated) return false;
+        Native.UnregisterHotKey(Handle, HotkeyId);
+        int i = Math.Max(0, Math.Min(Settings.HotkeyNames.Length - 1, Settings.HotkeyIndex));
+        bool ok = Native.RegisterHotKey(Handle, HotkeyId, Settings.HotkeyMods[i] | 0x4000 /*MOD_NOREPEAT: holding the key starts one snip*/, Settings.HotkeyKeys[i]);
+        string name = Settings.HotkeyNames[i];
+        if (hotkeyLabel != null) hotkeyLabel.Text = "Capture anything on your screen. Hotkey: " + name;
+        if (tray != null) tray.Text = "SnipTool (" + name + ")";
+        if (snipItem != null) snipItem.ShortcutKeyDisplayString = name;
+        return ok;
     }
     protected override void OnHandleDestroyed(EventArgs e) { Native.UnregisterHotKey(Handle, HotkeyId); base.OnHandleDestroyed(e); }
     protected override void WndProc(ref Message m)
@@ -1533,6 +1571,17 @@ class MainForm : Form
 static class Program
 {
     static MainForm main;
+    /// <summary>Switches to hotkey preset `index`. If another program owns it, the previous one stays and this returns false.</summary>
+    public static bool ApplyHotkey(int index)
+    {
+        int previous = Settings.HotkeyIndex;
+        Settings.HotkeyIndex = index;
+        if (main != null && main.RegisterHotkey()) { Settings.Save(); return true; }
+        Settings.HotkeyIndex = previous;
+        if (main != null) main.RegisterHotkey();
+        return false;
+    }
+
     /// <summary>Registered window message: "show your main window". Sent by a second launch to the first.</summary>
     public static uint ShowMsg;
 
