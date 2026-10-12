@@ -39,6 +39,15 @@ static class AppIcon
         } catch { return null; }
     }
 
+    /// <summary>The icon at the size the notification area uses on this display.</summary>
+    public static Icon Tray()
+    {
+        try {
+            using (Stream s = typeof(AppIcon).Assembly.GetManifestResourceStream("SnipTool.ico"))
+                return s == null ? null : new Icon(s, SystemInformation.SmallIconSize);
+        } catch { return null; }
+    }
+
     public static void Apply(Form f)
     {
         Theme.Hook(f);
@@ -49,6 +58,45 @@ static class AppIcon
             if (small != null) Native.SendMessage(f.Handle, 0x80 /*WM_SETICON*/, IntPtr.Zero /*ICON_SMALL*/, small.Handle);
         };
     }
+}
+
+// "Start with Windows": a value under the current user's Run key. Launches hidden in the tray (--background).
+static class Startup
+{
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run", ValueName = "SnipTool";
+    public static bool Enabled
+    {
+        get {
+            try { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(ValueName) != null; }
+            catch { return false; }
+        }
+    }
+    public static void Set(bool on)
+    {
+        using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey)) {
+            if (on) k.SetValue(ValueName, "\"" + Application.ExecutablePath + "\" --background");
+            else k.DeleteValue(ValueName, false);
+        }
+    }
+}
+
+// Makes the tray menu follow the app theme (it is a ToolStrip, not one of our painted controls).
+class MenuColors : ProfessionalColorTable
+{
+    public override Color ToolStripDropDownBackground { get { return Theme.Card; } }
+    public override Color ImageMarginGradientBegin { get { return Theme.Card; } }
+    public override Color ImageMarginGradientMiddle { get { return Theme.Card; } }
+    public override Color ImageMarginGradientEnd { get { return Theme.Card; } }
+    public override Color MenuBorder { get { return Theme.SoftHover; } }
+    public override Color MenuItemBorder { get { return Theme.Soft; } }
+    public override Color MenuItemSelected { get { return Theme.Soft; } }
+    public override Color MenuItemSelectedGradientBegin { get { return Theme.Soft; } }
+    public override Color MenuItemSelectedGradientEnd { get { return Theme.Soft; } }
+    public override Color SeparatorDark { get { return Theme.SoftHover; } }
+    public override Color SeparatorLight { get { return Theme.Card; } }
+    public override Color CheckBackground { get { return Theme.SelSoft; } }
+    public override Color CheckSelectedBackground { get { return Theme.SelSoft; } }
+    public override Color CheckPressedBackground { get { return Theme.SelSoft; } }
 }
 
 static class Native
@@ -68,6 +116,9 @@ static class Native
     public delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
@@ -139,6 +190,7 @@ static class Settings
     public static int PosMode = 0;     // 0 center, 1 where snipped, 2 remember last position
     public static int AutoFormat = 0;  // 0 png, 1 jpg
     public static int ThemeMode = 0;   // 0 follow Windows, 1 light, 2 dark
+    public static bool RunInTray = true; // closing the main window hides it to the tray instead of quitting
     public static int ThemeOverride = -1; // set by --theme=light|dark|system for this run only (not saved)
     public static int EditorX = 0, EditorY = 0;
     public static string SaveFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Snips");
@@ -157,6 +209,7 @@ static class Settings
                 PosMode = GetInt(k, "PosMode", PosMode);
                 AutoFormat = GetInt(k, "AutoFormat", AutoFormat);
                 ThemeMode = GetInt(k, "ThemeMode", ThemeMode);
+                RunInTray = GetInt(k, "RunInTray", 1) != 0;
                 KeepSnipping = GetInt(k, "KeepSnipping", 0) != 0;
                 ShowToast = GetInt(k, "ShowToast", 1) != 0;
                 HasPos = GetInt(k, "HasPos", 0) != 0;
@@ -178,6 +231,7 @@ static class Settings
                 k.SetValue("PosMode", PosMode);
                 k.SetValue("AutoFormat", AutoFormat);
                 k.SetValue("ThemeMode", ThemeMode);
+                k.SetValue("RunInTray", RunInTray ? 1 : 0);
                 k.SetValue("KeepSnipping", KeepSnipping ? 1 : 0);
                 k.SetValue("ShowToast", ShowToast ? 1 : 0);
                 k.SetValue("HasPos", HasPos ? 1 : 0);
@@ -1087,9 +1141,9 @@ class SettingsForm : Form
     {
         Text = "Settings"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
         AppIcon.Apply(this);
-        StartPosition = FormStartPosition.CenterParent; ClientSize = new Size(580, 642); BackColor = Theme.Bg; Font = Theme.Body;
+        StartPosition = FormStartPosition.CenterParent; ClientSize = new Size(580, 716); BackColor = Theme.Bg; Font = Theme.Body;
         Controls.Add(new Label { Text = "Settings", Font = Theme.Title, ForeColor = Theme.Text, Left = 24, Top = 14, Width = 300, Height = 36 });
-        Panel card = new Panel { Left = 24, Top = 62, Width = 532, Height = 512, BackColor = Theme.Card };
+        Panel card = new Panel { Left = 24, Top = 62, Width = 532, Height = 586, BackColor = Theme.Card };
         card.Region = new Region(Theme.Round(new Rectangle(0, 0, card.Width, card.Height), 16));
         Section(card, "After a snip", 14);
         Seg(card, 38, new string[] { "Open editor", "Editor minimized", "Copy only", "Auto-save" }, Settings.AfterMode, delegate(int i) { Settings.AfterMode = i; Settings.Save(); });
@@ -1111,10 +1165,17 @@ class SettingsForm : Form
         toast.Toggled += delegate { Settings.ShowToast = toast.Checked; Settings.Save(); };
         Switch copy = new Switch("Copy every snip to the clipboard", Settings.AutoCopy) { Left = 20, Top = 386 };
         copy.Toggled += delegate { Settings.AutoCopy = copy.Checked; Settings.Save(); };
-        Section(card, "Appearance", 434);
-        Seg(card, 458, new string[] { "Follow system", "Light", "Dark" }, Settings.ThemeMode, delegate(int i) { Settings.ThemeMode = i; Settings.Save(); Theme.Refresh(); });
-        card.Controls.AddRange(new Control[] { folderLbl, browse, keep, toast, copy });
-        RoundButton done = new RoundButton("Done") { Primary = true, Left = 436, Top = 590, Width = 120, Height = 40 };
+        Switch tray = new Switch("Keep running in the tray when I close the window", Settings.RunInTray) { Left = 20, Top = 424 };
+        tray.Toggled += delegate { Settings.RunInTray = tray.Checked; Settings.Save(); };
+        Switch startup = new Switch("Start SnipTool when I sign in to Windows", Startup.Enabled) { Left = 20, Top = 462 };
+        startup.Toggled += delegate {
+            try { Startup.Set(startup.Checked); }
+            catch (Exception ex) { startup.Checked = !startup.Checked; startup.Invalidate(); MessageBox.Show("Could not change the startup setting: " + ex.Message, "Snipping Tool"); }
+        };
+        Section(card, "Appearance", 510);
+        Seg(card, 534, new string[] { "Follow system", "Light", "Dark" }, Settings.ThemeMode, delegate(int i) { Settings.ThemeMode = i; Settings.Save(); Theme.Refresh(); });
+        card.Controls.AddRange(new Control[] { folderLbl, browse, keep, toast, copy, tray, startup });
+        RoundButton done = new RoundButton("Done") { Primary = true, Left = 436, Top = 664, Width = 120, Height = 40 };
         done.Click += delegate { Close(); };
         Controls.Add(card); Controls.Add(done);
     }
@@ -1171,6 +1232,76 @@ class MainForm : Form
         setBtn.Click += delegate { using (SettingsForm sf = new SettingsForm()) sf.ShowDialog(this); ac.Checked = Settings.AutoCopy; ac.Invalidate(); };
         card.Controls.AddRange(new Control[] { nw, delayDd, ac, ps, setBtn });
         Controls.AddRange(new Control[] { title, sub, card });
+        InitTray();
+    }
+
+    NotifyIcon tray; ContextMenuStrip trayMenu; ToolStripMenuItem startupItem;
+    bool reallyExit, hintShown, startHidden;
+    public NotifyIcon TrayIcon { get { return tray; } }
+
+    /// <summary>Start without showing the window (used when Windows signs in). The hotkey and tray icon still work.</summary>
+    public bool StartHidden { set { startHidden = value; } }
+    protected override void SetVisibleCore(bool value)
+    {
+        if (startHidden) {
+            startHidden = false;
+            if (!IsHandleCreated) CreateHandle();   // the hotkey is registered when the handle is created
+            value = false;
+        }
+        base.SetVisibleCore(value);
+    }
+
+    void InitTray()
+    {
+        trayMenu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = true };
+        ToolStripMenuItem snip = new ToolStripMenuItem("New snip") { ShortcutKeyDisplayString = "Ctrl+Shift+S" };
+        snip.Font = new Font(Theme.Body, FontStyle.Bold);
+        snip.Click += delegate { Program.StartCapture(this); };
+        ToolStripMenuItem open = new ToolStripMenuItem("Open SnipTool");
+        open.Click += delegate { ShowMain(); };
+        startupItem = new ToolStripMenuItem("Start with Windows");
+        startupItem.Click += delegate {
+            try { Startup.Set(!Startup.Enabled); }
+            catch (Exception ex) { MessageBox.Show("Could not change the startup setting: " + ex.Message, "Snipping Tool"); }
+        };
+        ToolStripMenuItem exit = new ToolStripMenuItem("Exit");
+        exit.Click += delegate { ExitApp(); };
+        trayMenu.Items.AddRange(new ToolStripItem[] { snip, open, new ToolStripSeparator(), startupItem, new ToolStripSeparator(), exit });
+        trayMenu.Opening += delegate {
+            startupItem.Checked = Startup.Enabled;
+            trayMenu.BackColor = Theme.Card; trayMenu.ForeColor = Theme.Text;
+            trayMenu.Renderer = new ToolStripProfessionalRenderer(new MenuColors()) { RoundedEdges = false };
+            foreach (ToolStripItem i in trayMenu.Items) { i.ForeColor = Theme.Text; i.BackColor = Theme.Card; }
+        };
+        tray = new NotifyIcon { Icon = AppIcon.Tray() ?? SystemIcons.Application, Text = "SnipTool (Ctrl+Shift+S)", ContextMenuStrip = trayMenu, Visible = true };
+        tray.DoubleClick += delegate { ShowMain(); };
+    }
+
+    /// <summary>Brings the window back from the tray (or from behind other windows).</summary>
+    public void ShowMain()
+    {
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        Native.SetForegroundWindow(Handle);
+        Activate();
+    }
+
+    /// <summary>Really quits (the close button only hides the window while "keep running in the tray" is on).</summary>
+    public void ExitApp() { reallyExit = true; Close(); }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (e.CloseReason == CloseReason.UserClosing && Settings.RunInTray && !reallyExit && tray != null) {
+            e.Cancel = true; Hide();
+            if (!hintShown && Settings.ShowToast) { hintShown = true; new Toast("SnipTool is in the tray (Ctrl+Shift+S)").Show(); }
+            return;
+        }
+        base.OnFormClosing(e);
+    }
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        if (tray != null) { tray.Visible = false; tray.Dispose(); tray = null; }   // otherwise the icon lingers until you hover it
+        base.OnFormClosed(e);
     }
     void SetMode(int i)
     {
@@ -1187,6 +1318,7 @@ class MainForm : Form
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == 0x0312 && m.WParam.ToInt32() == HotkeyId) Program.StartCapture(this);
+        else if (m.Msg == (int)Program.ShowMsg) ShowMain();   // a second launch asked us to come forward
         else base.WndProc(ref m);
     }
 }
@@ -1194,24 +1326,40 @@ class MainForm : Form
 static class Program
 {
     static MainForm main;
+    /// <summary>Registered window message: "show your main window". Sent by a second launch to the first.</summary>
+    public static uint ShowMsg;
+
     [STAThread]
     static void Main(string[] args)
     {
-        Native.SetProcessDPIAware();
-        Application.EnableVisualStyles();
-        Settings.Load();
-        foreach (string a in args) {      // --theme=dark|light|system overrides the saved choice for this run only
-            if (!a.StartsWith("--theme=", StringComparison.OrdinalIgnoreCase)) continue;
-            string v = a.Substring(8).ToLowerInvariant();
-            Settings.ThemeOverride = v == "dark" ? 2 : v == "light" ? 1 : 0;
+        ShowMsg = Native.RegisterWindowMessage("SnipTool.ShowMainWindow");
+        bool background = false;
+        foreach (string a in args) if (a.Equals("--background", StringComparison.OrdinalIgnoreCase)) background = true;
+
+        // Only one copy may run: it owns the hotkey and the tray icon. A second launch just brings the first forward.
+        bool first;
+        using (System.Threading.Mutex single = new System.Threading.Mutex(true, @"Local\SnipTool.SingleInstance", out first)) {
+            if (!first) {
+                if (!background) Native.PostMessage((IntPtr)0xFFFF /*HWND_BROADCAST*/, ShowMsg, IntPtr.Zero, IntPtr.Zero);
+                return;
+            }
+            Native.SetProcessDPIAware();
+            Application.EnableVisualStyles();
+            Settings.Load();
+            foreach (string a in args) {      // --theme=dark|light|system overrides the saved choice for this run only
+                if (!a.StartsWith("--theme=", StringComparison.OrdinalIgnoreCase)) continue;
+                string v = a.Substring(8).ToLowerInvariant();
+                Settings.ThemeOverride = v == "dark" ? 2 : v == "light" ? 1 : 0;
+            }
+            Theme.Init();
+            SystemEvents.UserPreferenceChanged += delegate {
+                // Windows changed a setting (possibly light/dark): re-check on the UI thread
+                if (main != null && main.IsHandleCreated) main.BeginInvoke(new Action(Theme.Refresh));
+            };
+            main = new MainForm();
+            main.StartHidden = background;     // --background: tray icon and hotkey only, no window
+            Application.Run(main);
         }
-        Theme.Init();
-        SystemEvents.UserPreferenceChanged += delegate {
-            // Windows changed a setting (possibly light/dark): re-check on the UI thread
-            if (main != null && main.IsHandleCreated) main.BeginInvoke(new Action(Theme.Refresh));
-        };
-        main = new MainForm();
-        Application.Run(main);
     }
 
     public static void StartCapture(Form caller)

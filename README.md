@@ -36,10 +36,14 @@ With "Keep snipping" on, you can take several snips in a row until you press Esc
 ## Getting started
 
 1. Download `SnipTool.exe` from the [latest release](../../releases/latest).
-2. Double-click it. Leave it running, minimized if you like, so the hotkey works.
+2. Double-click it.
 3. Press Ctrl+Shift+S, or click New Snip.
 
 It runs on Windows 10 and 11 and uses the .NET Framework 4 that already ships with Windows.
+
+SnipTool stays in the notification area. Closing its window hides it there, so the hotkey keeps working, and only one copy ever runs: starting it again just brings the window back. Right-click the tray icon to start a snip, open the window, turn on starting with Windows, or exit. You can turn the tray behavior off in Settings, in which case closing the window quits the app.
+
+To start with Windows, switch on "Start SnipTool when I sign in to Windows" in Settings or in the tray menu. It then launches hidden in the tray (it runs `SnipTool.exe --background`) instead of opening a window at sign-in.
 
 > If Windows says it protected your PC: SnipTool is not code-signed yet, so SmartScreen may warn the first time you run it. Click "More info", then "Run anyway". Each release includes a `SnipTool.exe.sha256` file if you want to check the download.
 
@@ -58,7 +62,7 @@ It runs on Windows 10 and 11 and uses the .NET Framework 4 that already ships wi
 
 Open Settings from the main window. You can choose what happens after a snip (open the editor, open it minimized, copy only, or auto-save) and where the editor window appears: the center of the tool's screen, where you snipped, or its last position.
 
-Auto-save writes PNG or JPG files to a folder you pick, `Pictures\Snips` by default. Three switches control whether the app keeps snipping until you press Esc, shows a notification after a copy or auto-save, and copies every snip to the clipboard. The Appearance setting is Follow system, Light or Dark.
+Auto-save writes PNG or JPG files to a folder you pick, `Pictures\Snips` by default. Five switches control whether the app keeps snipping until you press Esc, shows a notification after a copy or auto-save, copies every snip to the clipboard, keeps running in the tray when you close the window, and starts when you sign in to Windows. The Appearance setting is Follow system, Light or Dark.
 
 Settings are stored per user in `HKEY_CURRENT_USER\Software\SnipToolRebuild`.
 
