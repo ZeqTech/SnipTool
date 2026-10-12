@@ -1,0 +1,84 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # For release builds, put the tag's version (v1.2.0 -> 1.2.0.0) into the exe's file properties.
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = "$env:GITHUB_REF_NAME".TrimStart('v')
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Tag '$env:GITHUB_REF_NAME' is not in the form vMAJOR.MINOR.PATCH" }
+          $full = "$v.0"
+          $src = Get-Content SnipTool.cs -Raw
+          $src = $src -replace 'AssemblyVersion\("[^"]*"\)', "AssemblyVersion(`"$full`")" `
+                      -replace 'AssemblyFileVersion\("[^"]*"\)', "AssemblyFileVersion(`"$full`")"
+          Set-Content SnipTool.cs -Value $src -NoNewline
+          "Version set to $full"
+
+      # build.cmd uses the .NET Framework compiler that ships with Windows: nothing to install.
+      - name: Build SnipTool.exe
+        shell: cmd
+        run: build.cmd
+
+      - name: Check the build
+        shell: pwsh
+        run: |
+          $exe = Get-Item SnipTool.exe
+          $v = $exe.VersionInfo
+          "SnipTool.exe: {0:n0} bytes, version {1}, description '{2}'" -f $exe.Length, $v.FileVersion, $v.FileDescription
+          if ($exe.Length -lt 50000) { throw 'SnipTool.exe is suspiciously small' }
+          if ($v.FileDescription -ne 'SnipTool') { throw 'version information is missing' }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe.FullName)
+          if ($icon.Width -lt 16) { throw 'the app icon is missing' }
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash SnipTool.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  SnipTool.exe" | Set-Content SnipTool.exe.sha256
+          "SHA-256: $hash"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SnipTool
+          path: |
+            SnipTool.exe
+            SnipTool.exe.sha256
+          if-no-files-found: error
+
+  # Pushing a tag like v1.0.0 turns the build into a downloadable GitHub Release.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SnipTool
+          path: release
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
+          body: |
+            **Download `SnipTool.exe` below and run it** (Windows 10/11, nothing to install).
+            The app is not code-signed, so Windows SmartScreen may warn on first run: choose *More info → Run anyway*.
+            Verify the download with `SnipTool.exe.sha256` if you like.
