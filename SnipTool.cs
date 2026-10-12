@@ -695,6 +695,101 @@ class Stepper : Control
 
 class Stroke { public List<PointF> Pts = new List<PointF>(); public Color C; public float W; public bool Hi; }
 
+// An arrow, a rectangle outline, or a blur box, defined by two corner points (image coordinates).
+class Shape
+{
+    public string Kind;           // "arrow", "rect" or "blur"
+    public PointF A, B;
+    public Color C; public float W = 4f;
+    Bitmap px; Rectangle pxRect; int pxBlock;   // cached mosaic for blur boxes
+
+    public RectangleF Bounds { get { return RectangleF.FromLTRB(Math.Min(A.X, B.X), Math.Min(A.Y, B.Y), Math.Max(A.X, B.X), Math.Max(A.Y, B.Y)); } }
+
+    /// <summary>True if the shape is too small to be worth keeping (a click without a drag).</summary>
+    public bool Tiny { get { return Kind == "arrow" ? Math.Abs(B.X - A.X) + Math.Abs(B.Y - A.Y) < 6f : Bounds.Width < 4f || Bounds.Height < 4f; } }
+
+    public void Draw(Graphics g, Bitmap src)
+    {
+        if (Kind == "rect") {
+            RectangleF r = Bounds;
+            using (Pen p = new Pen(C, W)) { p.LineJoin = LineJoin.Miter; g.DrawRectangle(p, r.X, r.Y, r.Width, r.Height); }
+        }
+        else if (Kind == "arrow") DrawArrow(g);
+        else if (Kind == "blur") DrawBlur(g, src);
+    }
+
+    void DrawArrow(Graphics g)
+    {
+        float dx = B.X - A.X, dy = B.Y - A.Y, len = (float)Math.Sqrt(dx * dx + dy * dy);
+        if (len < 1f) return;
+        float head = Math.Min(len, Math.Max(14f, W * 4.5f)), ux = dx / len, uy = dy / len;
+        // the shaft stops inside the head so the tip stays sharp
+        PointF shaftEnd = new PointF(B.X - ux * head * 0.9f, B.Y - uy * head * 0.9f);
+        using (Pen p = new Pen(C, W)) { p.StartCap = LineCap.Round; g.DrawLine(p, A, shaftEnd); }
+        float hw = head * 0.5f;   // half the width of the head; (-uy, ux) is perpendicular to the arrow
+        PointF[] tri = {
+            B,
+            new PointF(B.X - ux * head - uy * hw, B.Y - uy * head + ux * hw),
+            new PointF(B.X - ux * head + uy * hw, B.Y - uy * head - ux * hw)
+        };
+        using (SolidBrush b = new SolidBrush(C)) g.FillPolygon(b, tri);
+    }
+
+    // A mosaic of the original image (not a soft blur, which can be partly undone): hides text reliably.
+    void DrawBlur(Graphics g, Bitmap src)
+    {
+        if (src == null) return;
+        Rectangle r = Rectangle.Intersect(Rectangle.Round(Bounds), new Rectangle(0, 0, src.Width, src.Height));
+        if (r.Width < 2 || r.Height < 2) return;
+        int block = Math.Min(64, Math.Max(Math.Max(10, Math.Max(src.Width, src.Height) / 120), Math.Min(r.Width, r.Height) / 5));
+        if (px == null || pxRect != r || pxBlock != block) {
+            if (px != null) px.Dispose();
+            px = Mosaic(src, r, block); pxRect = r; pxBlock = block;
+        }
+        if (px == null) return;
+        InterpolationMode im = g.InterpolationMode; PixelOffsetMode po = g.PixelOffsetMode;
+        g.InterpolationMode = InterpolationMode.NearestNeighbor; g.PixelOffsetMode = PixelOffsetMode.Half;
+        g.DrawImage(px, r, 0, 0, px.Width, px.Height, GraphicsUnit.Pixel);
+        g.InterpolationMode = im; g.PixelOffsetMode = po;
+    }
+
+    static Bitmap Mosaic(Bitmap src, Rectangle r, int block)
+    {
+        int sw = Math.Max(1, (r.Width + block - 1) / block), sh = Math.Max(1, (r.Height + block - 1) / block);
+        using (Bitmap small = new Bitmap(sw, sh, PixelFormat.Format32bppArgb)) {
+            using (Graphics g = Graphics.FromImage(small)) {      // each small pixel is the average of one block
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(src, new Rectangle(0, 0, sw, sh), r.X, r.Y, r.Width, r.Height, GraphicsUnit.Pixel);
+            }
+            Bitmap big = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(big)) {        // blow the blocks back up without smoothing
+                g.InterpolationMode = InterpolationMode.NearestNeighbor; g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(small, new Rectangle(0, 0, r.Width, r.Height), 0, 0, sw, sh, GraphicsUnit.Pixel);
+            }
+            return big;
+        }
+    }
+
+    /// <summary>Is the point on this shape (within margin m)? Used by the eraser.</summary>
+    public bool Hit(PointF p, float m)
+    {
+        if (Kind == "arrow") return DistToSegment(p, A, B) <= m + W / 2;
+        RectangleF r = Bounds;
+        if (Kind == "blur") return RectangleF.Inflate(r, m, m).Contains(p);
+        float t = m + W / 2;   // rectangle: only the outline counts, not the empty inside
+        RectangleF outer = RectangleF.Inflate(r, t, t), inner = RectangleF.Inflate(r, -t, -t);
+        return outer.Contains(p) && (inner.Width <= 0 || inner.Height <= 0 || !inner.Contains(p));
+    }
+
+    static float DistToSegment(PointF p, PointF a, PointF b)
+    {
+        float dx = b.X - a.X, dy = b.Y - a.Y, l2 = dx * dx + dy * dy;
+        float t = l2 < 1e-6f ? 0f : Math.Max(0f, Math.Min(1f, ((p.X - a.X) * dx + (p.Y - a.Y) * dy) / l2));
+        float cx = a.X + t * dx - p.X, cy = a.Y + t * dy - p.Y;
+        return (float)Math.Sqrt(cx * cx + cy * cy);
+    }
+}
+
 class TextAnn
 {
     public RectangleF R; public string Text = ""; public string FontName = "Segoe UI"; public float Size = 24;
@@ -745,7 +840,9 @@ class EditorForm : Form
     Bitmap img; readonly List<object> items = new List<object>();
     Canvas cv = new Canvas(); Panel host; TextBox tb; Font tbFont;
     FlowLayoutPanel bar, props;
-    RoundButton bPen, bHi, bEr, bText, bBold, bItalic, bTextColor, bDelete;
+    RoundButton bPen, bHi, bArrow, bRect, bBlur, bEr, bText, bBold, bItalic, bTextColor, bDelete;
+    readonly Dictionary<string, RoundButton> toolBtns = new Dictionary<string, RoundButton>();
+    Shape curShape;
     DropDown cbFont; Stepper nudSize; Label lblZoom;
     string tool = "pen"; Color penColor = Color.FromArgb(Settings.PenArgb);
     Stroke curStroke; TextAnn sel, editing; TextAnn def = new TextAnn();
@@ -769,8 +866,13 @@ class EditorForm : Form
         add(new Label { Width = 6, Height = 1 });
         bPen = new RoundButton("Pen"); bPen.Click += delegate { SetTool("pen"); }; add(bPen);
         bHi = new RoundButton("Highlighter"); bHi.Click += delegate { SetTool("hi"); }; add(bHi);
+        bArrow = new RoundButton("Arrow"); bArrow.Click += delegate { SetTool("arrow"); }; add(bArrow);
+        bRect = new RoundButton("Rectangle"); bRect.Click += delegate { SetTool("rect"); }; add(bRect);
+        bBlur = new RoundButton("Blur"); bBlur.Click += delegate { SetTool("blur"); }; add(bBlur);
         bText = new RoundButton("Text"); bText.Click += delegate { SetTool("text"); }; add(bText);
         bEr = new RoundButton("Eraser"); bEr.Click += delegate { SetTool("er"); }; add(bEr);
+        toolBtns["pen"] = bPen; toolBtns["hi"] = bHi; toolBtns["arrow"] = bArrow; toolBtns["rect"] = bRect;
+        toolBtns["blur"] = bBlur; toolBtns["text"] = bText; toolBtns["er"] = bEr;
         RoundButton bCol = new RoundButton("Pen color"); bCol.Click += delegate {
             using (ColorDialog cd = new ColorDialog()) { cd.Color = penColor; if (cd.ShowDialog() == DialogResult.OK) { penColor = cd.Color; Settings.PenArgb = penColor.ToArgb(); Settings.Save(); } }
         }; add(bCol);
@@ -889,8 +991,7 @@ class EditorForm : Form
     {
         CommitEdit();
         tool = t;
-        bPen.Selected = t == "pen"; bHi.Selected = t == "hi"; bText.Selected = t == "text"; bEr.Selected = t == "er";
-        bPen.Invalidate(); bHi.Invalidate(); bText.Invalidate(); bEr.Invalidate();
+        foreach (KeyValuePair<string, RoundButton> kv in toolBtns) { kv.Value.Selected = kv.Key == t; kv.Value.Invalidate(); }
         if (t != "text") sel = null;
         props.Visible = t == "text";
         cv.Cursor = t == "er" ? Cursors.No : Cursors.Cross;
@@ -1002,6 +1103,10 @@ class EditorForm : Form
             items.Add(t); Select(t); drag = 3; dragStart = p; return;
         }
         if (tool == "er") { EraseAt(p); return; }
+        if (tool == "arrow" || tool == "rect" || tool == "blur") {
+            curShape = new Shape { Kind = tool, A = p, B = p, C = penColor };
+            items.Add(curShape); cv.Invalidate(); return;
+        }
         curStroke = new Stroke { C = tool == "hi" ? Color.FromArgb(110, Color.Yellow) : penColor, W = tool == "hi" ? 16 : 3, Hi = tool == "hi" };
         curStroke.Pts.Add(p); items.Add(curStroke); cv.Invalidate();
     }
@@ -1014,6 +1119,7 @@ class EditorForm : Form
             else if (drag == 2 && sel != null) { sel.R = new RectangleF(dragOrig.X, dragOrig.Y, Math.Max(30f, dragOrig.Width + dx), Math.Max(20f, dragOrig.Height + dy)); GrowToFit(sel); }
             else if (drag == 3 && sel != null) sel.R = new RectangleF(Math.Min(dragStart.X, p.X), Math.Min(dragStart.Y, p.Y), Math.Abs(dx), Math.Abs(dy));
             else if (tool == "er") EraseAt(p);
+            else if (curShape != null) curShape.B = ShapeEnd(curShape, p);
             else if (curStroke != null) curStroke.Pts.Add(p);
             cv.Invalidate();
         } else if (tool == "text") {
@@ -1029,7 +1135,20 @@ class EditorForm : Form
             if (r.Width < 30 || r.Height < 20) r = new RectangleF(r.X, r.Y, Math.Max(r.Width, 240f), Math.Max(r.Height, 70f));
             sel.R = r; BeginEdit(sel);
         }
-        drag = 0; curStroke = null;
+        if (curShape != null && curShape.Tiny) items.Remove(curShape);   // a click without a drag leaves nothing behind
+        drag = 0; curStroke = null; curShape = null; cv.Invalidate();
+    }
+    // Holding Shift snaps arrows to 45 degree steps and makes rectangles and blur boxes square.
+    PointF ShapeEnd(Shape sh, PointF p)
+    {
+        if ((Control.ModifierKeys & Keys.Shift) == 0) return p;
+        float dx = p.X - sh.A.X, dy = p.Y - sh.A.Y;
+        if (sh.Kind == "arrow") {
+            double len = Math.Sqrt(dx * dx + dy * dy), ang = Math.Round(Math.Atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+            return new PointF(sh.A.X + (float)(Math.Cos(ang) * len), sh.A.Y + (float)(Math.Sin(ang) * len));
+        }
+        float side = Math.Max(Math.Abs(dx), Math.Abs(dy));
+        return new PointF(sh.A.X + (dx < 0 ? -side : side), sh.A.Y + (dy < 0 ? -side : side));
     }
     void CvDouble(object s, EventArgs e)
     {
@@ -1041,9 +1160,10 @@ class EditorForm : Form
     {
         float m = 8f / cv.Scale;
         for (int i = items.Count - 1; i >= 0; i--) {
-            Stroke st = items[i] as Stroke; TextAnn t = items[i] as TextAnn; bool hit = false;
+            Stroke st = items[i] as Stroke; TextAnn t = items[i] as TextAnn; Shape sp = items[i] as Shape; bool hit = false;
             if (st != null) { foreach (PointF q in st.Pts) if (Math.Abs(q.X - p.X) < m && Math.Abs(q.Y - p.Y) < m) { hit = true; break; } }
             else if (t != null) hit = t.R.Contains(p);
+            else if (sp != null) hit = sp.Hit(p, m);
             if (hit) { if (t != null && t == sel) { sel = null; UpdateProps(); } items.RemoveAt(i); cv.Invalidate(); return; }
         }
     }
@@ -1051,7 +1171,7 @@ class EditorForm : Form
     // ---- drawing / output ----
     void DrawAll(Graphics g)
     {
-        DrawItems(g, items, editing);
+        DrawItems(g, items, editing, img);
         if (sel != null) {
             float inv = 1f / cv.Scale;
             using (Pen p = new Pen(Theme.Accent, 1.5f * inv)) {
@@ -1062,7 +1182,7 @@ class EditorForm : Form
             using (SolidBrush b = new SolidBrush(Theme.Accent)) g.FillRectangle(b, sel.R.Right - hs / 2, sel.R.Bottom - hs / 2, hs, hs);
         }
     }
-    static void DrawItems(Graphics g, List<object> list, TextAnn skip)
+    static void DrawItems(Graphics g, List<object> list, TextAnn skip, Bitmap src)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         foreach (object o in list) {
@@ -1075,6 +1195,8 @@ class EditorForm : Form
                 }
                 continue;
             }
+            Shape shp = o as Shape;
+            if (shp != null) { shp.Draw(g, src); continue; }
             TextAnn t = (TextAnn)o;
             if (t == skip || t.Text.Length == 0) continue;
             using (Font f = t.MakeFont(1f)) using (SolidBrush b = new SolidBrush(t.C)) using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
@@ -1085,7 +1207,7 @@ class EditorForm : Form
     {
         CommitEdit();
         Bitmap o = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppArgb);
-        using (Graphics g = Graphics.FromImage(o)) { g.DrawImage(img, 0, 0, img.Width, img.Height); DrawItems(g, items, null); }
+        using (Graphics g = Graphics.FromImage(o)) { g.DrawImage(img, 0, 0, img.Width, img.Height); DrawItems(g, items, null, img); }
         return o;
     }
     public void CopyToClipboard() { using (Bitmap b = Render()) Clipboard.SetImage(b); }
